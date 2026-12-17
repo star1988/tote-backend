@@ -74,3 +74,30 @@ def test_bad_orders_rejected(client):
     # the stock must still be 5
     r = client.get(f"/products/{pid}")
     assert r.json()["stock"] == 5
+
+def test_cancel_twice_fails(client):
+    admin = make_admin(client, "boss")
+    user = auth_headers(client, "ali")
+    product = make_product(client, admin, stock=5)
+    pid = product["id"]
+
+    # buy 2
+    r = client.post("/orders/", json={"product_id": pid, "quantity": 2}, headers=user)
+    assert r.status_code == 200, r.text
+    order_id = r.json()["id"]
+
+    # stock should now be 3
+    r = client.get(f"/products/{pid}")
+    assert r.json()["stock"] == 3
+
+    # cancel it once
+    r = client.delete(f"/orders/{order_id}", headers=user)
+    assert r.status_code == 200
+    r = client.get(f"/products/{pid}")
+    assert r.json()["stock"] == 5
+
+    # cancel it again
+    r = client.delete(f"/orders/{order_id}", headers=user)
+    assert r.status_code == 400
+    r = client.get(f"/products/{pid}")
+    assert r.json()["stock"] == 5

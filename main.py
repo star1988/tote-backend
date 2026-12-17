@@ -320,6 +320,3 @@ def create_user(user_create: UserCreate, session: Session = Depends(get_session)
     session.commit()
     session.refresh(db_user)
     return db_user
-
-
-
