@@ -155,3 +155,23 @@ def test_last_item_cannot_be_sold_twice(client):
     r = client.get(f"/products/{pid}")
     product_now = r.json()
     assert product_now["stock"] == 0
+
+    # normal user creates a product and gets 403
+    r = client.post("/products/", headers = user_a)
+    assert r.status_code == 403
+
+    r = client.post("/products/", json = {"name": "Tote", "price": 10.0, "stock": 10, "category": "Bags"}, headers = admin)
+    assert r.status_code == 200
+
+    r = client.post("/products/", json = {"name": "Tote", "price": 0, "stock": 10, "category": "Bags"}, headers = admin)
+    assert r.status_code == 422
+
+def test_duplicate_username_rejected(client):
+    r = register(client, "ali")
+    assert r.status_code == 200
+    r = register(client, "ali")
+    assert r.status_code == 400
+
+def test_short_password_rejected(client):
+    r = register(client, "bob", password="abc")
+    assert r.status_code == 422

@@ -10,10 +10,11 @@ from sqlmodel import SQLModel, Field, create_engine
 from sqlmodel import Session, select
 from sqlalchemy import update
 from typing import Optional
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from jose import JWTError, jwt
 from passlib.context import CryptContext
+from contextlib import asynccontextmanager
 
 # --- Auth setup ---
 SECRET_KEY = os.getenv("SECRET_KEY")
@@ -28,7 +29,7 @@ oauth2_scheme = OAuth2PasswordBearer(tokenUrl="login")
 
 def create_access_token(data: dict):
     to_encode = data.copy()
-    expire = datetime.utcnow() + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+    expire = datetime.now(timezone.utc) + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
     to_encode.update({"exp": expire})
     return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
 
@@ -67,7 +68,7 @@ class User(UserBase, table = True):
     is_admin: bool = False
 
 class UserCreate(UserBase):
-    password: str
+    password: str = Field(min_length=8)
 
 class UserPublic(UserBase):
     id: int
@@ -137,8 +138,9 @@ def require_admin(user: User = Depends(get_current_db_user)):
     return user
 
 
-@app.on_event("startup")
-def on_startup():
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    print("Application is starting...")
     create_db_and_tables()
 
 
