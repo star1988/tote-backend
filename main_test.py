@@ -101,3 +101,57 @@ def test_cancel_twice_fails(client):
     assert r.status_code == 400
     r = client.get(f"/products/{pid}")
     assert r.json()["stock"] == 5
+
+def test_user_cannot_see_other_users_order(client):
+
+    # set up: an admin, user "a", user "b", a product with stock 5
+    admin = make_admin(client, "boss")
+    user_a = auth_headers(client, "a")
+    user_b = auth_headers(client, "b")
+    product = make_product(client, admin, stock=5)
+    pid = product["id"]
+
+    # user a buys 2 -> check status 200, keep the order id
+    r = client.post("/orders/", json={"product_id": pid, "quantity": 2}, headers=user_a)
+    assert r.status_code == 200
+    order_id = r.json()["id"]
+
+    # user b lists orders (GET /orders/) -> status 200 and the list is empty []
+    r = client.get("/orders/", headers=user_b)
+    assert r.status_code == 200
+    assert r.json() == []
+
+    # user b reads a's order (GET /orders/{id}) -> status 404
+    r = client.get(f"/orders/{order_id}", headers=user_b)
+    assert r.status_code == 404
+
+
+    # user a reads the same order -> status 200 (so the order really exists)
+    r = client.get(f"/orders/{order_id}", headers=user_a)
+    assert r.status_code == 200
+    r = client.get("/orders/", headers=user_a)
+    assert r.status_code == 200, r.text
+    assert len(r.json()) == 1
+    assert r.json()[0]["id"] == order_id
+
+def test_last_item_cannot_be_sold_twice(client):
+
+    # set up: an admin, user "a", user "b", a product with stock 1
+    admin = make_admin(client, "boss")
+    user_a = auth_headers(client, "a")
+    user_b = auth_headers(client, "b")
+    product = make_product(client, admin, stock=1)
+    pid = product["id"]
+
+    # user a buys 1, which should return 200
+    r = client.post("/orders/", json={"product_id": pid, "quantity": 1}, headers = user_a)
+    assert r.status_code == 200, r.text
+
+    # b buys 1, which should return 400
+    r = client.post("/orders/", json={"product_id": pid, "quantity": 1}, headers = user_b)
+    assert r.status_code == 400
+
+    # read the product with GET /products/{pid}, and check that the stock is 0, not -1
+    r = client.get(f"/products/{pid}")
+    product_now = r.json()
+    assert product_now["stock"] == 0
