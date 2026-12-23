@@ -1,18 +1,20 @@
 from dotenv import load_dotenv
 import os
 
+
 load_dotenv()
 
 
 from fastapi import FastAPI, Depends, HTTPException
 from sqlmodel import SQLModel, Field, create_engine
-from typing import Optional
 from sqlmodel import Session, select
-from fastapi import HTTPException
-from datetime import datetime, timedelta
+from sqlalchemy import update
+from typing import Optional
+from datetime import datetime, timedelta, timezone
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from jose import JWTError, jwt
 from passlib.context import CryptContext
+from contextlib import asynccontextmanager
 
 # --- Auth setup ---
 SECRET_KEY = os.getenv("SECRET_KEY")
@@ -23,14 +25,11 @@ pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="login")
 
 
-FAKE_ADMIN = {
-    "username": "admin",
-    "hashed_password": pwd_context.hash(os.getenv("ADMIN_PASSWORD"))
-}
+
 
 def create_access_token(data: dict):
     to_encode = data.copy()
-    expire = datetime.utcnow() + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+    expire = datetime.now(timezone.utc) + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
     to_encode.update({"exp": expire})
     return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
 
@@ -50,12 +49,29 @@ def get_current_user(token: str = Depends(oauth2_scheme)):
     return username
 
 
+
+
 # Database setup
 database_url = os.getenv("DATABASE_URL", "sqlite:///database.db")
 engine = create_engine(database_url, echo=True)
-print("DATABASE_URL loaded:", database_url)
+#print("DATABASE_URL loaded:", database_url)
+
 
 # --- Models ---
+class UserBase(SQLModel):
+    username: str = Field(unique = True, index = True)
+    email: str = Field(unique = True, index = True)
+
+class User(UserBase, table = True):
+    id: Optional[int] = Field(default = None, primary_key = True)
+    hashed_password: str
+    is_admin: bool = False
+
+class UserCreate(UserBase):
+    password: str = Field(min_length=8)
+
+class UserPublic(UserBase):
+    id: int
 
 class Product(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
@@ -64,38 +80,84 @@ class Product(SQLModel, table=True):
     stock: int
     category: str
 
+class ProductCreate(SQLModel):
+    name: str = Field(min_length=1)
+    price: float = Field(gt=0)
+    stock: int = Field(ge=0)
+    category: str
+
 class Order(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.id")
     product_id: int = Field(foreign_key="product.id")
     quantity: int
-    customer_name: str
     status: str = "pending"
+
+class OrderCreate(SQLModel):
+    product_id: int
+    quantity: int = Field(gt=0)
+
+
+
 
 def create_db_and_tables():
     SQLModel.metadata.create_all(engine)
 
+def get_session():
+    with Session(engine) as session:
+        yield session
+
+
+
 app = FastAPI()
 
+
 @app.post("/login")
-def login(form_data: OAuth2PasswordRequestForm = Depends()):
-    if form_data.username != FAKE_ADMIN["username"] or not pwd_context.verify(
-        form_data.password, FAKE_ADMIN["hashed_password"]
-    ):
+def login(form_data: OAuth2PasswordRequestForm = Depends(), session: Session = Depends(get_session)):
+    user = session.exec(
+        select(User).where(User.username == form_data.username)
+        ).first()
+
+    if not user or not pwd_context.verify(form_data.password, user.hashed_password):
         raise HTTPException(status_code=401, detail="Incorrect username or password")
-    
-    access_token = create_access_token(data={"sub": form_data.username})
+    access_token = create_access_token(data={"sub": user.username})
     return {"access_token": access_token, "token_type": "bearer"}
 
-@app.on_event("startup")
-def on_startup():
+def get_current_db_user(username: str = Depends(get_current_user),
+                        session: Session = Depends(get_session)):
+    user = session.exec(
+            select(User).where(User.username == username)
+            ).first()
+    if not user:
+        raise HTTPException(status_code=401, detail="User not found")
+    return user
+
+def require_admin(user: User = Depends(get_current_db_user)):
+    if not user.is_admin:
+        raise HTTPException(status_code=403, detail="Admins only")
+    return user
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    print("Application is starting...")
     create_db_and_tables()
+
+
+
 
 @app.get("/")
 def read_root():
     return {"message": "Tote and Trend API is running"}
-def get_session():
-    with Session(engine) as session:
-        yield session
+
+'''
+# --- Multiple Users ---
+@app.post("/users")
+def create_user(user: User, session: Session = Depends(get_session), current_user: str = Depends(get_current_user)):
+    session.add(user)
+    session.commit()
+    session.refresh(user)
+    return user'''
 
 # --- Search products ---
 @app.get("/products/search")
@@ -109,7 +171,8 @@ def search_products(q: str, session: Session = Depends(get_session)):
 
 # --- Create a product ---
 @app.post("/products/")
-def create_product(product: Product, session: Session = Depends(get_session), current_user: str = Depends(get_current_user)):
+def create_product(product_in: ProductCreate, session: Session = Depends(get_session), admin: User = Depends(require_admin)):
+    product = Product.model_validate(product_in)
     session.add(product)
     session.commit()
     session.refresh(product)
@@ -131,7 +194,7 @@ def read_product(product_id: int, session: Session = Depends(get_session)):
 
 # --- Update a product ---
 @app.put("/products/{product_id}")
-def update_product(product_id: int, updated: Product, session: Session = Depends(get_session), current_user: str = Depends(get_current_user)):
+def update_product(product_id: int, updated: ProductCreate, session: Session = Depends(get_session), admin: User = Depends(require_admin)):
     product = session.get(Product, product_id)
     if not product:
         raise HTTPException(status_code=404, detail="Product not found")
@@ -147,60 +210,81 @@ def update_product(product_id: int, updated: Product, session: Session = Depends
 
 # --- Create an order (with stock check) ---
 @app.post("/orders/")
-def create_order(order: Order, session: Session = Depends(get_session), current_user: str = Depends(get_current_user)):
-    product = session.get(Product, order.product_id)
+def create_order(order_in: OrderCreate,
+                 session: Session = Depends(get_session),
+                 current_user: User = Depends(get_current_db_user)):
+    product = session.get(Product, order_in.product_id)
     if not product:
         raise HTTPException(status_code=404, detail="Product not found")
-    
-    if product.stock < order.quantity:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Not enough stock. Available: {product.stock}, requested: {order.quantity}"
-        )
-    
-    product.stock -= order.quantity
-    session.add(product)
-    
-    order.status = "confirmed"
-    session.add(order)
+
+    # take the stock only if enough is left, in ONE atomic statement
+    result = session.execute(
+        update(Product)
+        .where(Product.id == order_in.product_id,
+               Product.stock >= order_in.quantity)
+        .values(stock=Product.stock - order_in.quantity)
+        .execution_options(synchronize_session=False)
+    )
+    if result.rowcount == 0:
+        raise HTTPException(status_code=400, detail="Not enough stock")
+
+    db_order = Order(user_id=current_user.id,
+                     product_id=order_in.product_id,
+                     quantity=order_in.quantity,
+                     status="confirmed")
+    session.add(db_order)
     session.commit()
-    session.refresh(order)
-    return order
+    session.refresh(db_order)
+    return db_order
 
 # --- Get all orders ---
 @app.get("/orders/")
-def read_orders(session: Session = Depends(get_session)):
-    orders = session.exec(select(Order)).all()
+def read_orders(session: Session = Depends(get_session),
+                current_user: User = Depends(get_current_db_user)):
+    orders = session.exec(
+        select(Order).where(Order.user_id == current_user.id)).all()
     return orders
 
 # --- Get one order by ID ---
 @app.get("/orders/{order_id}")
-def read_order(order_id: int, session: Session = Depends(get_session)):
+def read_order(order_id: int, session: Session = Depends(get_session),
+               current_user: User = Depends(get_current_db_user)):
     order = session.get(Order, order_id)
-    if not order:
+    if not order or order.user_id != current_user.id:
         raise HTTPException(status_code=404, detail="Order not found")
     return order
 
 # --- Cancel an order (and restore stock) ---
 @app.delete("/orders/{order_id}")
-def cancel_order(order_id: int, session: Session = Depends(get_session), current_user: str = Depends(get_current_user)):
+def cancel_order(order_id: int, session: Session = Depends(get_session),
+                 current_user: User = Depends(get_current_db_user)):
     order = session.get(Order, order_id)
-    if not order:
+    if not order or order.user_id != current_user.id:
         raise HTTPException(status_code=404, detail="Order not found")
-    
-    product = session.get(Product, order.product_id)
-    if product:
-        product.stock += order.quantity
-        session.add(product)
-    
-    order.status = "cancelled"
-    session.add(order)
+
+    # only one request can flip confirmed -> cancelled
+    claimed = session.execute(
+        update(Order)
+        .where(Order.id == order_id, Order.status == "confirmed")
+        .values(status="cancelled")
+        .execution_options(synchronize_session=False)
+    )
+    if claimed.rowcount == 0:
+        raise HTTPException(status_code=400, detail="Order already cancelled")
+
+    session.execute(
+        update(Product)
+        .where(Product.id == order.product_id)
+        .values(stock=Product.stock + order.quantity)
+        .execution_options(synchronize_session=False)
+    )
     session.commit()
     return {"message": "Order cancelled and stock restored"}
 
 # --- Delete a product ---
 @app.delete("/products/{product_id}")
-def delete_product(product_id: int, session: Session = Depends(get_session), current_user: str = Depends(get_current_user)):
+def delete_product(product_id: int, session: Session = Depends(get_session),
+                   admin: User = Depends(require_admin)):
     product = session.get(Product, product_id)
     if not product:
         raise HTTPException(status_code=404, detail="Product not found")
@@ -217,3 +301,24 @@ def delete_product(product_id: int, session: Session = Depends(get_session), cur
     session.delete(product)
     session.commit()
     return {"message": "Product deleted"}
+
+# --- Create a User ---
+@app.post("/users", response_model=UserPublic)
+def create_user(user_create: UserCreate, session: Session = Depends(get_session)):
+    existing = session.exec(
+        select(User).where(
+            (User.username == user_create.username) | (User.email == user_create.email)
+        )
+    ).first()
+    if existing:
+        raise HTTPException(status_code=400, detail="Username or email already registered")
+
+    db_user = User(
+        username=user_create.username,
+        email=user_create.email,
+        hashed_password=pwd_context.hash(user_create.password),
+    )
+    session.add(db_user)
+    session.commit()
+    session.refresh(db_user)
+    return db_user

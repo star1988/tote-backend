@@ -1,79 +1,115 @@
-# Tote and Trend — Backend API
+# Tote and Trend: Backend API
 
-A REST API for managing products and orders for Tote and Trend, an e-commerce tote bag brand. Built to practice real backend engineering fundamentals: authentication, relational data modeling, business-rule enforcement, automated testing, and cloud deployment.
+A multi-user REST API for a tote-bag shop, built with FastAPI and SQLModel. Customers register, log in, browse products and place orders. Admins manage the product catalog. I built it to practice the parts of backend work that tutorials often skip: authentication, data ownership, business rules and automated tests.
 
-**Live API:** `https://tote-backend-pgjq.onrender.com/docs`
+**Status:** runs locally in about five minutes (see below). Hosting is currently paused.
 
 ## Features
 
-- **Product management** — full CRUD (create, read, update, delete) for the product catalog
-- **Order processing with real business logic** — orders validate against current stock before confirming, and automatically adjust inventory on order placement or cancellation
-- **JWT authentication** — write operations (create/update/delete) are protected; only authenticated requests can modify data
-- **Data integrity protection** — products with existing order history can't be deleted, preventing orphaned records
-- **Automated tests** — pytest suite covering authentication, authorization, and business logic (stock validation)
-- **Interactive API docs** — auto-generated Swagger UI for testing every endpoint directly in the browser
+- **Accounts:** registration and login with JWT tokens. Passwords are hashed with bcrypt, and API responses never include the hash.
+- **Roles:** regular users and admins. Only admins can create, edit or delete products.
+- **Products:** create, read, update and delete, plus search by name or category.
+- **Orders:** a logged-in user can place, view and cancel their own orders. Nobody can see another user's orders.
+- **Stock safety:** stock is checked and reduced in one atomic database statement, so two simultaneous orders cannot both take the last item.
+- **Tests:** a pytest suite that runs against a fresh in-memory database for every test.
+- **Interactive docs:** Swagger UI is generated automatically at `/docs`.
 
-## Tech Stack
+## Tech stack
 
-- **Framework:** FastAPI (Python)
-- **Database:** PostgreSQL (hosted on Supabase)
-- **ORM:** SQLModel (SQLAlchemy + Pydantic)
-- **Auth:** JWT (python-jose) + bcrypt password hashing
-- **Testing:** pytest
-- **Deployment:** Render
+- Python and FastAPI
+- SQLModel (SQLAlchemy + Pydantic)
+- SQLite for local development, PostgreSQL supported through `DATABASE_URL`
+- python-jose (JWT) and passlib with bcrypt
+- pytest with FastAPI's `TestClient`
 
-## API Endpoints
+## API overview
 
-| Method | Endpoint | Description | Auth Required |
-|--------|----------|--------------|----------------|
-| POST | `/login` | Authenticate and receive a JWT token | No |
-| GET | `/products/` | List all products | No |
-| GET | `/products/{id}` | Get a single product | No |
-| POST | `/products/` | Create a new product | Yes |
-| PUT | `/products/{id}` | Update a product | Yes |
-| DELETE | `/products/{id}` | Delete a product (blocked if it has orders) | Yes |
-| GET | `/orders/` | List all orders | No |
-| GET | `/orders/{id}` | Get a single order | No |
-| POST | `/orders/` | Place an order (validates stock) | Yes |
-| DELETE | `/orders/{id}` | Cancel an order (restores stock) | Yes |
+| Method | Endpoint | Access | What it does |
+|--------|----------|--------|--------------|
+| POST | `/users` | Public | Register a new user |
+| POST | `/login` | Public | Log in and receive a JWT token |
+| GET | `/products/` | Public | List all products |
+| GET | `/products/search?q=...` | Public | Search by name or category |
+| GET | `/products/{id}` | Public | Get one product |
+| POST | `/products/` | Admin | Create a product |
+| PUT | `/products/{id}` | Admin | Update a product |
+| DELETE | `/products/{id}` | Admin | Delete a product (blocked if it has orders) |
+| POST | `/orders/` | Logged-in user | Place an order for the current user |
+| GET | `/orders/` | Logged-in user | List your own orders |
+| GET | `/orders/{id}` | Logged-in user | Get one of your orders |
+| DELETE | `/orders/{id}` | Logged-in user | Cancel your order and restore the stock |
 
-## Running Locally
+Common responses: `401` not logged in, `403` not an admin, `404` not found (also returned for another user's order, so ids can't be guessed), `400` for business-rule errors such as not enough stock, a duplicate username or email, or cancelling an order twice, and `422` for invalid input such as a negative quantity or a short password.
+
+## Run it locally
 
 ```bash
-# Clone the repo
 git clone https://github.com/star1988/tote-backend.git
 cd tote-backend
 
-# Set up a virtual environment
 python -m venv venv
-venv\Scripts\activate   # Windows
-source venv/bin/activate # Mac/Linux
+venv\Scripts\activate          # Windows
+# source venv/bin/activate     # macOS / Linux
 
-# Install dependencies
 pip install -r requirements.txt
+```
 
-# Create a .env file with:
-# DATABASE_URL=your-database-url
-# SECRET_KEY=your-secret-key
-# ADMIN_PASSWORD=your-admin-password
+Create a `.env` file in the project folder:
 
-# Run the server
+```
+SECRET_KEY=put-a-long-random-string-here
+```
+
+Generate a good key with `python -c "import secrets; print(secrets.token_hex(32))"`.
+
+`DATABASE_URL` is optional. Without it the app uses a local SQLite file (`database.db`). Set it to a PostgreSQL URL to use Postgres instead.
+
+Start the server:
+
+```bash
 uvicorn main:app --reload
 ```
 
-Visit `http://127.0.0.1:8000/docs` for the interactive API documentation.
+Open `http://127.0.0.1:8000/docs`. Register with `POST /users`, log in with the **Authorize** button, and try the endpoints.
 
-## Running Tests
+### Making your first admin
+
+Registration never creates admins, so that nobody can promote themselves. After registering, set the flag in the database, for example with DB Browser for SQLite or this statement:
+
+```sql
+UPDATE "user" SET is_admin = 1 WHERE username = 'your_username';
+```
+
+On PostgreSQL use `true` instead of `1`. Your existing login token keeps working, because the role is read from the database on every request.
+
+## Running the tests
 
 ```bash
 pytest
 ```
 
-## What This Project Demonstrates
+The tests use a separate in-memory database and never touch `database.db`. They cover:
 
-- Designing a relational data model with foreign key relationships
-- Enforcing real business rules at the API layer (stock checks, referential integrity)
-- Implementing token-based authentication from scratch
-- Writing automated tests for both security and business logic
-- Debugging and resolving real deployment issues (dependency management, environment configuration, database connection troubleshooting, IPv6/proxy networking constraints)
-- Deploying a Python backend to a live, publicly accessible production environment
+- registration, login and wrong-password handling
+- the response never exposing `hashed_password`
+- admin-only product writes and product validation
+- a user not being able to see or cancel another user's orders
+- rejected orders (too much quantity, negative quantity)
+- cancelling an order twice only restoring the stock once
+- the last item in stock not being sold twice
+- duplicate usernames and short passwords being rejected
+
+## Design decisions
+
+- **The server decides who and what, the client decides what to buy.** The client sends only `product_id` and `quantity`. The user id comes from the login token and the status is set by the server.
+- **Separate models for separate jobs.** `UserCreate` (input), `User` (database table) and `UserPublic` (output) keep passwords and hashes out of places they don't belong.
+- **Atomic stock updates.** The order checks and reduces stock with one conditional `UPDATE`, and cancelling claims the order with a conditional status change, so concurrent requests can't oversell or restore stock twice.
+- **Ownership returns 404, not 403.** A stranger can't tell which order ids exist.
+
+## Known limitations
+
+- Tables are created at startup, and there are no migrations yet. Changing a model means recreating the database. Alembic would be the next step.
+- No pagination on list endpoints.
+- Tokens last 60 minutes and there is no refresh token.
+- The product catalog is read-only for regular users, but there is no admin management endpoint yet (admins are set directly in the database).
+- Not deployed at the moment.
