@@ -156,16 +156,6 @@ def test_last_item_cannot_be_sold_twice(client):
     product_now = r.json()
     assert product_now["stock"] == 0
 
-    # normal user creates a product and gets 403
-    r = client.post("/products/", headers = user_a)
-    assert r.status_code == 403
-
-    r = client.post("/products/", json = {"name": "Tote", "price": 10.0, "stock": 10, "category": "Bags"}, headers = admin)
-    assert r.status_code == 200
-
-    r = client.post("/products/", json = {"name": "Tote", "price": 0, "stock": 10, "category": "Bags"}, headers = admin)
-    assert r.status_code == 422
-
 def test_duplicate_username_rejected(client):
     r = register(client, "ali")
     assert r.status_code == 200
@@ -175,3 +165,62 @@ def test_duplicate_username_rejected(client):
 def test_short_password_rejected(client):
     r = register(client, "bob", password="abc")
     assert r.status_code == 422
+
+def test_register_login_and_wrong_password(client):
+    r = register(client, "sara")
+    assert r.status_code == 200
+
+    # correct password: we get a token
+    r = client.post("/login", data={"username": "sara", "password": "testpass123"})
+    assert r.status_code == 200
+    assert "access_token" in r.json()
+
+    # wrong password: no token
+    r = client.post("/login", data={"username": "sara", "password": "wrong-password"})
+    assert r.status_code == 401
+
+
+def test_responses_never_expose_password_or_hash(client):
+    r = register(client, "sara")
+    assert r.status_code == 200
+    body = r.json()
+
+    assert body["username"] == "sara"          # the normal fields are there
+    assert "hashed_password" not in body       # but never the hash
+    assert "password" not in body              # nor the password
+    assert "testpass123" not in r.text         # nor the plain text anywhere
+
+
+def test_only_admin_can_write_products_and_bad_data_rejected(client):
+    admin = make_admin(client, "boss")
+    user = auth_headers(client, "ali")
+    good = {"name": "Tote", "price": 10.0, "stock": 10, "category": "Bags"}
+
+    # no login at all -> 401
+    r = client.post("/products/", json=good)
+    assert r.status_code == 401
+
+    # normal user cannot create, update or delete -> 403
+    r = client.post("/products/", json=good, headers=user)
+    assert r.status_code == 403
+
+    # admin can create
+    r = client.post("/products/", json=good, headers=admin)
+    assert r.status_code == 200
+    pid = r.json()["id"]
+
+    r = client.put(f"/products/{pid}", json=good, headers=user)
+    assert r.status_code == 403
+    r = client.delete(f"/products/{pid}", headers=user)
+    assert r.status_code == 403
+
+    # admin sends bad data -> 422, and nothing is saved
+    r = client.post("/products/", json={**good, "price": 0}, headers=admin)
+    assert r.status_code == 422
+    r = client.post("/products/", json={**good, "price": -5}, headers=admin)
+    assert r.status_code == 422
+    r = client.post("/products/", json={**good, "stock": -1}, headers=admin)
+    assert r.status_code == 422
+
+    r = client.get("/products/")
+    assert len(r.json()) == 1                  # only the one good product exists
