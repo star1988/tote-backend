@@ -90,14 +90,15 @@ pytest
 
 The tests use a separate in-memory database and never touch `database.db`. They cover:
 
-- registration, login and wrong-password handling
-- the response never exposing `hashed_password`
-- admin-only product writes and product validation
-- a user not being able to see or cancel another user's orders
+- registering, logging in and rejecting a wrong password
+- responses never exposing the password or its hash
+- admin-only product writes, and invalid product data being rejected
+- a user not being able to see another user's order
 - rejected orders (too much quantity, negative quantity)
-- cancelling an order twice only restoring the stock once
+- cancelling an order twice being rejected
 - the last item in stock not being sold twice
-- duplicate usernames and short passwords being rejected
+- duplicate usernames being rejected at registration
+- short passwords being rejected at registration
 
 ## Design decisions
 
